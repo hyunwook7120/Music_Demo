@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Peak Preservation Viewer</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f8fa; --panel: #fff; --line: #d0d7de; --text: #1f2328;
+      --muted: #57606a; --accent: #0969da; --danger: #cf222e;
+      --plain: #ffd84d; --dry-preserved: #23b26d; --dry-lost: #e84855;
+      --wet-preserved: #00a6d6; --wet-new: #ff9f1c; --playhead: #ffffff;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    header { padding: 14px 18px; border-bottom: 1px solid var(--line);
+      background: #fff; position: sticky; top: 0; z-index: 10; }
+    h1 { font-size: 18px; margin: 0; }
+    .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    main { display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+      gap: 14px; padding: 14px; max-width: 1800px; margin: 0 auto; }
+    aside, .output-block { background: var(--panel); border: 1px solid var(--line);
+      border-radius: 6px; }
+    aside { padding: 12px; align-self: start; position: sticky; top: 70px; }
+    label { display: block; font-weight: 650; margin: 10px 0 4px; }
+    select { width: 100%; min-height: 34px; border: 1px solid var(--line);
+      border-radius: 6px; background: #fff; color: var(--text); font: inherit;
+      padding: 5px 8px; }
+    .fixed { margin-top: 14px; padding: 10px; background: #f0f3f6;
+      border-radius: 6px; font-size: 12px; color: var(--muted); }
+    .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+    .output { display: grid; gap: 12px; }
+    .output-block { padding: 12px; }
+    .kv h3 { margin: 0 0 8px; font-size: 15px; }
+    .kv ul { margin: 0; padding-left: 18px; }
+    .kv li { margin: 3px 0; word-break: break-all; }
+    .error { color: var(--danger); }
+    .ppv-grid { display: grid; grid-template-columns: repeat(2, minmax(280px, 1fr));
+      gap: 12px; align-items: start; }
+    .ppv-panel-title { font-weight: 700; margin: 0 0 6px; }
+    .ppv-stage { position: relative; width: 100%; background: #111827;
+      border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+    .ppv-stage img { display: block; width: 100%; height: auto; }
+    .ppv-stage svg { position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; }
+    .ppv-marker circle, .ppv-marker line { vector-effect: non-scaling-stroke;
+      stroke-width: 1.8; fill: transparent; }
+    .ppv-marker.plain circle { fill: var(--plain); stroke: #332900; }
+    .ppv-marker.dry-preserved circle { fill: var(--dry-preserved); stroke: #063d22; }
+    .ppv-marker.dry-lost line { stroke: var(--dry-lost); }
+    .ppv-marker.wet-preserved circle { fill: var(--wet-preserved); stroke: #003848; }
+    .ppv-marker.wet-new line { stroke: var(--wet-new); }
+    .ppv-playhead { vector-effect: non-scaling-stroke; stroke: var(--playhead);
+      stroke-width: 2; filter: drop-shadow(0 0 2px #000); }
+    .ppv-panel audio { width: 100%; margin-top: 6px; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; }
+      aside { position: static; } .ppv-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Peak Preservation Viewer</h1>
+    <div class="sub" id="subtitle"></div>
+  </header>
+  <main>
+    <aside>
+      <label for="pair">Pair</label>
+      <select id="pair"></select>
+      <label for="extractor">Extractor</label>
+      <select id="extractor"></select>
+      <label for="segment">Segment index</label>
+      <select id="segment"></select>
+      <div class="fixed">
+        <span id="fixedNote"></span>
+        <div class="legend">
+          <span><i class="dot" style="background:#23b26d"></i>dry-preserved</span>
+          <span><i class="dot" style="background:#e84855"></i>dry-lost</span>
+          <span><i class="dot" style="background:#00a6d6"></i>wet-preserved</span>
+          <span><i class="dot" style="background:#ff9f1c"></i>wet-new</span>
+        </div>
+      </div>
+    </aside>
+    <section class="output">
+      <div id="visualization" class="output-block"></div>
+      <div id="metrics" class="output-block kv"></div>
+      <div id="metadata" class="output-block kv"></div>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const PLAYHEAD =
+      "const p=this.closest('.ppv-panel');const d=this.duration||1;" +
+      "p.querySelector('.ppv-playhead').style.left=" +
+      "(Math.max(0,Math.min(100,100*this.currentTime/d)))+'%';";
+    let INDEX = null;
+
+    function fill(select, values, labels) {
+      select.innerHTML = '';
+      values.forEach((v, i) => {
+        const o = document.createElement('option');
+        o.value = String(v);
+        o.textContent = labels ? labels[i] : String(v);
+        select.appendChild(o);
+      });
+    }
+
+    function panel(title, imgUrl, wavUrl, markers, duration) {
+      return (
+        '<section class="ppv-panel">' +
+          '<div class="ppv-panel-title">' + title + '</div>' +
+          '<div class="ppv-stage" data-duration="' + duration + '">' +
+            '<img loading="lazy" src="' + imgUrl + '" alt="' + title + '" />' +
+            '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">' +
+              markers +
+              '<line class="ppv-playhead" x1="0" y1="0" x2="0" y2="100" />' +
+            '</svg>' +
+          '</div>' +
+          '<audio controls preload="none" src="' + wavUrl + '" ' +
+            'ontimeupdate="' + PLAYHEAD + '" onseeking="' + PLAYHEAD + '" ' +
+            'onseeked="' + PLAYHEAD + '"></audio>' +
+        '</section>'
+      );
+    }
+
+    async function render() {
+      const p = $('pair').value, e = $('extractor').value, s = $('segment').value;
+      if (p === '' || e === '' || s === '') return;
+      const base = 'data/' + p + '/' + s + '/';
+      $('visualization').innerHTML = '<div class="sub">Loading...</div>';
+      try {
+        const resp = await fetch(base + e + '.json');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const combo = await resp.json();
+        const dur = INDEX.duration_sec;
+        $('visualization').innerHTML =
+          '<div class="ppv-grid">' +
+            panel('Dry spectrogram + peaks', base + 'dry.png', base + 'dry.wav',
+                  combo.markers_dry, dur) +
+            panel('Wet spectrogram + peaks', base + 'wet.png', base + 'wet.wav',
+                  combo.markers_wet, dur) +
+          '</div>';
+        $('metrics').innerHTML = combo.metrics_html;
+        $('metadata').innerHTML = INDEX.pairs[Number(p)].metadata_html;
+      } catch (err) {
+        $('visualization').innerHTML =
+          '<div class="error">Failed to load combination: ' + err.message + '</div>';
+      }
+    }
+
+    function refreshSegments() {
+      const p = Number($('pair').value);
+      const segs = INDEX.pairs[p].segments;
+      const prev = $('segment').value;
+      fill($('segment'), segs, segs.map((x) => 'Segment ' + x));
+      if (segs.map(String).includes(prev)) $('segment').value = prev;
+      render();
+    }
+
+    async function init() {
+      INDEX = await (await fetch('data/index.json')).json();
+      $('subtitle').textContent = INDEX.subtitle;
+      $('fixedNote').textContent =
+        'Fixed: tolerance = ' + INDEX.tolerance + ', match overlay on, ' +
+        'tolerance boxes off, hop = ' + INDEX.hop + 's.';
+      fill($('pair'), INDEX.pairs.map((_, i) => i), INDEX.pairs.map((x) => x.label));
+      fill($('extractor'), INDEX.extractors);
+      $('pair').addEventListener('change', refreshSegments);
+      $('extractor').addEventListener('change', render);
+      $('segment').addEventListener('change', render);
+      refreshSegments();
+    }
+
+    init();
+  </script>
+</body>
+</html>
